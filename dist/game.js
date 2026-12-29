@@ -176,7 +176,7 @@ const water=new THREE.Mesh(new THREE.PlaneGeometry(1600,1600),new THREE.MeshStan
 
 const ui={speed:document.querySelector('#speed'),speedBar:document.querySelector('#speed-bar'),distance:document.querySelector('#distance'),score:document.querySelector('#score'),state:document.querySelector('#ride-state'),prompt:document.querySelector('#prompt-text'),toast:document.querySelector('#toast'),compass:document.querySelector('#compass-needle'),map:document.querySelector('#minimap'),start:document.querySelector('#start-screen'),crash:document.querySelector('#crash-screen'),loading:document.querySelector('#loading'),help:document.querySelector('#help-panel')};
 const mapCtx=ui.map.getContext('2d');
-const player={x:routeAtDistance(5).x,z:routeAtDistance(5).z,y:0,yaw:Math.atan2(-routeTangent(5).x,-routeTangent(5).z),pitch:0,speed:0,air:0,vy:0,grounded:true,steer:0,closest:5,score:0,travel:0,airTime:0,hopHeld:false,crashed:false,active:false,gapStarted:null,shake:0};
+const player={x:routeAtDistance(5).x,z:routeAtDistance(5).z,y:0,yaw:Math.atan2(-routeTangent(5).x,-routeTangent(5).z),pitch:0,speed:0,air:0,vy:0,grounded:true,steer:0,steerTouch:0,closest:5,score:0,travel:0,airTime:0,hopHeld:false,trickHeld:false,crashed:false,active:false,gapStarted:null,shake:0,roll:0,pitchBike:0,combo:0,trickName:''};
 player.y=terrainBaseHeight(player.x,player.z);
 camera.position.set(player.x,player.y+1.53,player.z);camera.rotation.order='YXZ';camera.rotation.y=player.yaw;
 const keys=new Set(), touch={left:false,right:false,pedal:false,brake:false};let lastTime=performance.now(), toastTimer=0, soundOn=false, audioCtx=null;
@@ -196,11 +196,20 @@ window.addEventListener('keyup',e=>{const k=e.key.toLowerCase();keys.delete(k);i
 window.addEventListener('blur',()=>{keys.clear();for(const k in touch)touch[k]=false;});
 window.addEventListener('mousemove',e=>{if(document.pointerLockElement===canvas&&player.active){player.yaw-=e.movementX*.0022;player.pitch=THREE.MathUtils.clamp(player.pitch-e.movementY*.0017,-.42,.34);}});
 canvas.addEventListener('click',()=>{if(player.active&&innerWidth>750&&!document.pointerLockElement)canvas.requestPointerLock?.();});
+const steerZone=document.querySelector('#touch-steer-zone'), steerDot=document.querySelector('#touch-steer-dot');
+if(steerZone){
+  const updateSteer=e=>{e.preventEvent?.();const r=steerZone.getBoundingClientRect();const x=(e.clientX-r.left)/r.width;player.steerTouch=THREE.MathUtils.clamp((x-.5)*2,-1,1);if(steerDot)steerDot.style.left=`${THREE.MathUtils.clamp(x*100,8,92)}%`;};
+  steerZone.addEventListener('pointerdown',e=>{e.preventDefault();steerZone.setPointerCapture(e.pointerId);updateSteer(e);});
+  steerZone.addEventListener('pointermove',e=>{if(steerZone.hasPointerCapture(e.pointerId))updateSteer(e);});
+  const clearSteer=e=>{player.steerTouch=0;if(steerDot)steerDot.style.left='50%';};
+  steerZone.addEventListener('pointerup',clearSteer);steerZone.addEventListener('pointercancel',clearSteer);
+}
 for(const button of document.querySelectorAll('[data-touch]')){
-  const name=button.dataset.touch;const down=e=>{e.preventDefault();touch[name]=true;if(name==='hop')triggerHop();};const up=e=>{e.preventDefault();touch[name]=false;};
+  const name=button.dataset.touch;const down=e=>{e.preventDefault();touch[name]=true;if(name==='hop')triggerHop();if(name==='trick')triggerTrick();};const up=e=>{e.preventDefault();touch[name]=false;};
   button.addEventListener('pointerdown',down);button.addEventListener('pointerup',up);button.addEventListener('pointercancel',up);button.addEventListener('pointerleave',up);
 }
 function triggerHop(){if(player.active&&player.grounded&&player.speed>2.3){player.vy=6.4+player.speed*.14;player.grounded=false;player.air=0;player.gapStarted=null;beep(410);}}
+function triggerTrick(){if(!player.active)return;if(player.grounded){triggerHop();player.roll=Math.PI*2;player.trickName='TABLETOP';player.combo=1;}else if(player.air>.12){player.roll+=Math.PI*2;player.combo++;player.trickName=player.combo>1?'DOUBLE WHIP':'BACKFLIP';beep(620,.12);}}
 
 function drawMap(){
   const w=ui.map.width,h=ui.map.height;mapCtx.clearRect(0,0,w,h);mapCtx.fillStyle='#324a3a';mapCtx.fillRect(0,0,w,h);
@@ -218,7 +227,7 @@ function update(dt,time){
   if(!player.active||player.crashed)return;
   const forwardInput=keys.has('w')||keys.has('arrowup')||touch.pedal;
   const brakeInput=keys.has('s')||keys.has('arrowdown')||keys.has('shift')||touch.brake;
-  let steer=(keys.has('d')||keys.has('arrowright')||touch.right?1:0)-(keys.has('a')||keys.has('arrowleft')||touch.left?1:0);
+  let steer=(keys.has('d')||keys.has('arrowright')||touch.right?1:0)-(keys.has('a')||keys.has('arrowleft')||touch.left?1:0)+player.steerTouch;
   if(forwardInput)player.speed=Math.min(25,player.speed+10.2*dt);
   else player.speed=Math.max(0,player.speed-1.25*dt);
   if(brakeInput)player.speed=Math.max(0,player.speed-23*dt);
@@ -242,8 +251,9 @@ function update(dt,time){
   });
   if(!player.grounded){
     player.air+=dt;player.vy-=17.5*dt;player.y+=player.vy*dt;
+    player.roll*=Math.pow(.08,dt);player.pitchBike=THREE.MathUtils.damp(player.pitchBike,.12*Math.sin(player.air*2.2),3,dt);
     if(player.gapStarted!==null&&nearest.d>GAP_DISTANCES[player.gapStarted]+GAP_LENGTH/2+5&&player.y>terrainBaseHeight(player.x,player.z)-.8){
-      const idx=player.gapStarted;player.score+=250;showToast(idx===0?'GAP CLEARED':'BIG AIR',250);player.gapStarted=null;beep(720,.13);
+      const idx=player.gapStarted;const trickPoints=player.combo?player.combo*150:0;const points=250+trickPoints;player.score+=points;showToast(player.trickName|| (idx===0?'GAP CLEARED':'BIG AIR'),points);player.gapStarted=null;player.combo=0;player.trickName='';beep(720,.13);
     }
     const ground=terrainHeight(player.x,player.z);
     if(player.y<=ground+.15&&player.vy<0){player.y=ground;player.vy=0;player.grounded=true;if(player.air>.22){player.shake=.2;}}
@@ -262,13 +272,15 @@ function update(dt,time){
   if(toastTimer>0){toastTimer-=dt;if(toastTimer<=0)ui.toast.classList.remove('show');}
   player.shake=Math.max(0,player.shake-dt);
   const bob=Math.sin(time*9)*Math.min(player.speed*.002,.035)+(player.grounded?0:Math.sin(time*7)*.035);
-  camera.position.set(player.x,player.y+1.53+player.air+bob,player.z);
+  const speedLift=THREE.MathUtils.clamp(player.speed/25,0,1)*.08;
+  camera.position.set(player.x,player.y+1.62+speedLift+bob,player.z);
   const ahead=terrainHeight(player.x+forward.x*2,player.z+forward.z*2),here=terrainHeight(player.x,player.z);
   const slope=Math.atan2(ahead-here,2);
-  camera.rotation.order='YXZ';camera.rotation.set(-slope*.56+player.pitch+(player.grounded?0:Math.max(-.14,Math.min(.18,-player.vy*.012))),player.yaw,player.steer*-.045);
+  camera.rotation.order='YXZ';camera.rotation.set(-slope*.38+player.pitch+(player.grounded?0:Math.max(-.11,Math.min(.14,-player.vy*.012))),player.yaw,player.steer*-.035);
   cockpit.rotation.z=THREE.MathUtils.damp(cockpit.rotation.z,-player.steer*.11,5,dt);
   cockpit.position.y=-.04+Math.sin(time*10)*Math.min(player.speed*.001,.025);
-  cockpit.rotation.x=player.grounded?0:THREE.MathUtils.clamp(-player.vy*.012,-.12,.12);
+  cockpit.rotation.x=(player.grounded?0:THREE.MathUtils.clamp(-player.vy*.012,-.12,.12))+player.pitchBike;
+  cockpit.rotation.z+=player.roll*.012;
   drawMap();
 }
 function frame(now){requestAnimationFrame(frame);const dt=Math.min(.04,(now-lastTime)/1000);lastTime=now;update(dt,now/1000);renderer.render(scene,camera);}

@@ -42,7 +42,8 @@ function terrainHeight(x, z) {
     const dx=x-p.x, dz=z-p.z, along=dx*t.x+dz*t.z, across=-dx*t.z+dz*t.x;
     if (Math.abs(along) < 14 && Math.abs(across) < 27) {
       const a = Math.exp(-(along*along)/95), b = Math.exp(-(across*across)/185);
-      h -= 21*a*b;
+      h -= 27*a*b;
+      h -= 3*Math.exp(-(along*along)/220)*Math.exp(-(across*across)/700);
     }
   }
   return h;
@@ -152,6 +153,16 @@ GAP_DISTANCES.forEach((d,i)=>{
   const beacon=new THREE.PointLight(i===0?'#c7fa67':'#fa995b',1.8,14);beacon.position.set(p.x,terrainHeight(p.x,p.z)+4,p.z);scene.add(beacon);
 });
 
+// Exposed rock walls make the ravines read as real gaps instead of flat decals.
+for(const gd of GAP_DISTANCES){
+  const p=routeAtDistance(gd),t=routeTangent(gd),side=new THREE.Vector3(-t.z,0,t.x);
+  for(const sideSign of [-1,1]) for(let r=0;r<9;r++){
+    const along=(r-4)*3.0, pos=p.clone().add(t.clone().multiplyScalar(along)).add(side.clone().multiplyScalar(sideSign*(7.2+(r%3)*1.15)));
+    const rock=new THREE.Mesh(new THREE.DodecahedronGeometry(.75+((r*7)%5)*.11,0),mat(r%2?'#5d6558':'#6f765f',.82));
+    rock.position.set(pos.x,terrainHeight(pos.x,pos.z)-2.4,pos.z);rock.scale.set(1.6,1.15,.9);rock.rotation.set(r*.31,r*.53,r*.17);scene.add(rock);
+  }
+}
+
 // First-person cockpit: bars, brake levers, stem and a slice of the front wheel.
 const cockpit=new THREE.Group();camera.add(cockpit);
 const carbon=mat('#202723',.55), rubber=mat('#131815'), metal=mat('#9ca99b',.38,{metalness:.65}), lime=mat('#cce95a',.62);
@@ -172,7 +183,8 @@ for(let i=0;i<12;i++){
 }
 
 // A quiet alpine lake catches the sky beyond the rolling island.
-const water=new THREE.Mesh(new THREE.PlaneGeometry(1600,1600),new THREE.MeshStandardMaterial({color:'#739d9a',roughness:.36,metalness:.08,transparent:true,opacity:.85}));water.rotation.x=-Math.PI/2;water.position.y=-8.5;scene.add(water);
+const lakeSheen=new THREE.Mesh(new THREE.PlaneGeometry(100,100),new THREE.MeshStandardMaterial({color:'#d0dfd7',roughness:.025,metalness:.68,transparent:true,opacity:.24,depthWrite:false}));lakeSheen.rotation.x=-Math.PI/2;lakeSheen.position.set(-72,-8.48,-170);scene.add(lakeSheen);
+const water=new THREE.Mesh(new THREE.PlaneGeometry(1600,1600),new THREE.MeshStandardMaterial({color:'#86aaa6',roughness:.18,metalness:.28,transparent:true,opacity:.82}));water.rotation.x=-Math.PI/2;water.position.y=-8.5;scene.add(water);
 
 const ui={speed:document.querySelector('#speed'),speedBar:document.querySelector('#speed-bar'),distance:document.querySelector('#distance'),score:document.querySelector('#score'),state:document.querySelector('#ride-state'),prompt:document.querySelector('#prompt-text'),toast:document.querySelector('#toast'),compass:document.querySelector('#compass-needle'),map:document.querySelector('#minimap'),start:document.querySelector('#start-screen'),crash:document.querySelector('#crash-screen'),loading:document.querySelector('#loading'),help:document.querySelector('#help-panel')};
 const mapCtx=ui.map.getContext('2d');
@@ -198,11 +210,13 @@ window.addEventListener('mousemove',e=>{if(document.pointerLockElement===canvas&
 canvas.addEventListener('click',()=>{if(player.active&&innerWidth>750&&!document.pointerLockElement)canvas.requestPointerLock?.();});
 const steerZone=document.querySelector('#touch-steer-zone'), steerDot=document.querySelector('#touch-steer-dot');
 if(steerZone){
-  const updateSteer=e=>{e.preventEvent?.();const r=steerZone.getBoundingClientRect();const x=(e.clientX-r.left)/r.width;player.steerTouch=THREE.MathUtils.clamp((x-.5)*2,-1,1);if(steerDot)steerDot.style.left=`${THREE.MathUtils.clamp(x*100,8,92)}%`;};
-  steerZone.addEventListener('pointerdown',e=>{e.preventDefault();steerZone.setPointerCapture(e.pointerId);updateSteer(e);});
+  let steerStartX=0, steerActive=false;
+  const updateSteer=e=>{e.preventDefault();const r=steerZone.getBoundingClientRect();const dead=.055;const dx=(e.clientX-steerStartX)/Math.max(58,r.width*.58);const raw=THREE.MathUtils.clamp(dx,-1,1);const softened=Math.sign(raw)*Math.pow(Math.abs(raw),.78);player.steerTouch=Math.abs(raw)<dead?0:softened;const dot=THREE.MathUtils.clamp(50+raw*42,8,92);if(steerDot)steerDot.style.left=`${dot}%`;};
+  steerZone.addEventListener('pointerdown',e=>{e.preventDefault();steerActive=true;steerStartX=e.clientX;if (steerZone.setPointerCapture && e.pointerId != null) { try { steerZone.setPointerCapture(e.pointerId); } catch (_) {} }
+    player.steerTouch=0;if(steerDot)steerDot.style.left='50%';});
   steerZone.addEventListener('pointermove',e=>{if(steerZone.hasPointerCapture(e.pointerId))updateSteer(e);});
-  const clearSteer=e=>{player.steerTouch=0;if(steerDot)steerDot.style.left='50%';};
-  steerZone.addEventListener('pointerup',clearSteer);steerZone.addEventListener('pointercancel',clearSteer);
+  const clearSteer=e=>{steerActive=false;player.steerTouch=0;if(steerDot)steerDot.style.left='50%';};
+  steerZone.addEventListener('pointerup',clearSteer);steerZone.addEventListener('pointercancel',clearSteer);steerZone.addEventListener('pointerleave',e=>{if(!steerZone.hasPointerCapture(e.pointerId))clearSteer(e);});
 }
 for(const button of document.querySelectorAll('[data-touch]')){
   const name=button.dataset.touch;const down=e=>{e.preventDefault();touch[name]=true;if(name==='hop')triggerHop();if(name==='trick')triggerTrick();};const up=e=>{e.preventDefault();touch[name]=false;};
@@ -270,6 +284,9 @@ function update(dt,time){
   const target=onTrail?'FOLLOW THE RIDGE':nearest.dist<18?'FIND YOUR LINE':'FREE RIDE';ui.prompt.textContent=target;
   ui.compass.style.transform=`translateX(-50%) rotate(${-player.yaw}rad)`;
   if(toastTimer>0){toastTimer-=dt;if(toastTimer<=0)ui.toast.classList.remove('show');}
+  lakeSheen.material.opacity=.21+Math.sin(time*.31)*.025;
+  lakeSheen.rotation.z=Math.sin(time*.07)*.012;
+
   player.shake=Math.max(0,player.shake-dt);
   const bob=Math.sin(time*9)*Math.min(player.speed*.002,.035)+(player.grounded?0:Math.sin(time*7)*.035);
   const speedLift=THREE.MathUtils.clamp(player.speed/25,0,1)*.08;
